@@ -1,11 +1,13 @@
 /**
- * OKAZAKI / WORKSPACE  タスク管理
+ * UNION CS / WORKSPACE  チーム共有タスク管理
  * スプレッドシートにバインドしたGASとして使います（README参照）。
  */
 var TASK_SHEET = 'Tasks';
 var CONFIG_SHEET = 'Config';
+var MEMBER_SHEET = 'Members';
 var HEADERS = ['id', 'title', 'description', 'source', 'status', 'requester',
-  'assignee', 'dueType', 'due', 'tag', 'createdAt', 'completedAt', 'updatedAt', 'formKey'];
+  'assignee', 'dueType', 'due', 'tag', 'createdAt', 'completedAt', 'updatedAt', 'formKey',
+  'createdBy', 'updatedBy'];
 var STATUSES = [
   { key: '未分類', hint: '' , tone: '' },
   { key: '内容確認中', hint: '', tone: '' },
@@ -15,20 +17,20 @@ var STATUSES = [
   { key: '完了', hint: '', tone: '' }
 ];
 var DEFAULT_CONFIG = [
-  ['OWNER_NAME', '岡崎', '管理画面の持ち主の名前'],
+  ['TEAM_NAME', 'UNION CS', 'チーム名（画面の見出しに表示）'],
   ['BANNER_FORM_URL', '', '「バナーを依頼」ボタンの遷移先（依頼フォームURL。空ならタスク追加画面を開く）'],
   ['FORM_SHEET_NAME', 'フォームの回答 1', '「回答を取り込む」で読むフォーム回答シート名'],
   ['FORM_TITLE_COL', '案件名', 'フォーム回答シートの見出し：案件名'],
   ['FORM_DESC_COL', '依頼内容', 'フォーム回答シートの見出し：内容'],
   ['FORM_REQUESTER_COL', '依頼者', 'フォーム回答シートの見出し：依頼者'],
   ['FORM_DUE_COL', '希望納期', 'フォーム回答シートの見出し：希望納期'],
-  ['ASSIGNEES', '岡崎', '担当者の候補（カンマ区切り）']
+  ['ASSIGNEES', '', '（Membersシートが空のときだけ使う）担当者候補。カンマ区切り']
 ];
 
 function doGet() {
   ensureSheets_();
   return HtmlService.createTemplateFromFile('Index').evaluate()
-    .setTitle('タスク管理 | OKAZAKI')
+    .setTitle('UNION CS タスク管理')
     .addMetaTag('viewport', 'width=device-width, initial-scale=1');
 }
 
@@ -45,16 +47,45 @@ function ensureSheets_() {
   var t = ss.getSheetByName(TASK_SHEET);
   if (!t) {
     t = ss.insertSheet(TASK_SHEET);
-    t.getRange(1, 1, 1, HEADERS.length).setValues([HEADERS]).setFontWeight('bold');
     t.setFrozenRows(1);
+  }
+  // 見出し行を常に最新の列構成に揃える（列追加の移行用）
+  var cur = t.getRange(1, 1, 1, HEADERS.length).getValues()[0];
+  if (cur.join('|') !== HEADERS.join('|')) {
+    t.getRange(1, 1, 1, HEADERS.length).setValues([HEADERS]).setFontWeight('bold');
   }
   var c = ss.getSheetByName(CONFIG_SHEET);
   if (!c) {
     c = ss.insertSheet(CONFIG_SHEET);
     c.getRange(1, 1, 1, 3).setValues([['key', 'value', 'memo']]).setFontWeight('bold');
-    c.getRange(2, 1, DEFAULT_CONFIG.length, 3).setValues(DEFAULT_CONFIG);
   }
-  return { tasks: t, config: c };
+  var have = {};
+  c.getDataRange().getValues().forEach(function (r) { have[r[0]] = true; });
+  DEFAULT_CONFIG.forEach(function (r) { if (!have[r[0]]) c.appendRow(r); });
+  var m = ss.getSheetByName(MEMBER_SHEET);
+  if (!m) {
+    m = ss.insertSheet(MEMBER_SHEET);
+    m.getRange(1, 1, 1, 3).setValues([['name', 'email', 'memo']]).setFontWeight('bold');
+    m.appendRow(['岡崎', Session.getActiveUser().getEmail(), '例：表示名とGoogleアカウントのメールを1行ずつ追加']);
+  }
+  return { tasks: t, config: c, members: m };
+}
+
+function getMembers_() {
+  var rows = ensureSheets_().members.getDataRange().getValues();
+  var out = [];
+  for (var i = 1; i < rows.length; i++) {
+    if (rows[i][0]) out.push({ name: String(rows[i][0]).trim(), email: String(rows[i][1] || '').trim().toLowerCase() });
+  }
+  return out;
+}
+
+/** ログイン中の利用者。Membersに載っていれば表示名、なければメール */
+function whoAmI_() {
+  var email = (Session.getActiveUser().getEmail() || '').toLowerCase();
+  var name = '';
+  getMembers_().forEach(function (m) { if (email && m.email === email) name = m.name; });
+  return { email: email, name: name || (email ? email.split('@')[0] : '') };
 }
 
 function getConfig_() {
@@ -92,10 +123,13 @@ function getData() {
   var cfg = getConfig_();
   var tasks = readTasks_();
   var lastUpdated = tasks.reduce(function (m, t) { return t.updatedAt > m ? t.updatedAt : m; }, '');
+  var members = getMembers_().map(function (m) { return m.name; });
+  if (!members.length) members = (cfg.ASSIGNEES || '').split(',').map(function (x) { return x.trim(); }).filter(String);
   return {
-    owner: cfg.OWNER_NAME || '',
+    team: cfg.TEAM_NAME || 'UNION CS',
+    me: whoAmI_().name,
     bannerUrl: cfg.BANNER_FORM_URL || '',
-    assignees: (cfg.ASSIGNEES || '').split(',').map(function (s) { return s.trim(); }).filter(String),
+    assignees: members,
     statuses: STATUSES,
     tasks: tasks,
     lastUpdated: lastUpdated ? lastUpdated.substring(0, 10).replace(/-/g, '/') : '',
@@ -144,7 +178,9 @@ function saveTask(task) {
       createdAt: cur.createdAt || now,
       completedAt: completedAt,
       updatedAt: now,
-      formKey: cur.formKey || ''
+      formKey: cur.formKey || '',
+      createdBy: cur.createdBy || whoAmI_().name,
+      updatedBy: whoAmI_().name
     };
     var arr = HEADERS.map(function (h) { return out[h]; });
     if (row > 0) sh.getRange(row, 1, 1, HEADERS.length).setValues([arr]);
@@ -172,7 +208,10 @@ function deleteTask(id) {
   try {
     var sh = ensureSheets_().tasks;
     var row = findRow_(sh, id);
-    if (row > 0) sh.deleteRow(row);
+    if (row > 0) {
+      console.log('delete by ' + whoAmI_().email + ': ' + sh.getRange(row, 2).getValue());
+      sh.deleteRow(row);
+    }
     return getData();
   } finally {
     lock.releaseLock();
@@ -212,7 +251,8 @@ function importResponses() {
       id: Utilities.getUuid(), title: r[cT], description: cD >= 0 ? r[cD] : '',
       source: 'フォーム', status: '未分類', requester: cR >= 0 ? r[cR] : '',
       assignee: '', dueType: '希望', due: cU >= 0 ? fmtDate_(r[cU]) : '', tag: '',
-      createdAt: now, completedAt: '', updatedAt: now, formKey: key
+      createdAt: now, completedAt: '', updatedAt: now, formKey: key,
+      createdBy: 'フォーム', updatedBy: 'フォーム'
     };
     sh.appendRow(HEADERS.map(function (h) { return o[h]; }));
     added++;

@@ -28,6 +28,10 @@ button,select,input,textarea{font:inherit}
 details{padding:12px 32px 0}summary{cursor:pointer;color:var(--blue);font-size:14px}
 .monthly{display:flex;gap:10px;flex-wrap:wrap;margin-top:8px}
 .monthly span{background:var(--bg);padding:4px 10px;border-radius:6px;font-size:13px}
+.load{display:flex;gap:8px;flex-wrap:wrap;padding:14px 32px 0}
+.chip{border:1px solid var(--line);background:#fff;border-radius:999px;padding:4px 12px;font-size:13px;cursor:pointer}
+.chip.on{border-color:var(--blue);background:#eaf2ff;color:var(--blue)}
+.chip b{margin-left:4px}
 .hint{padding:6px 32px 12px;color:var(--mute);font-size:12px}
 .board{display:flex;gap:16px;padding:8px 32px 40px;overflow-x:auto;align-items:flex-start}
 .col{flex:0 0 300px;background:var(--bg);border:1px solid transparent;border-radius:12px;padding:14px;min-height:200px}
@@ -62,7 +66,7 @@ th{color:var(--mute);font-weight:500;font-size:12px}tr.row{cursor:pointer}tr.row
 </head>
 <body>
 <header>
-  <div><div class="brand">OKAZAKI / WORKSPACE</div><h1>タスク管理</h1><div class="sub" id="updated"></div></div>
+  <div><div class="brand">UNION CS / WORKSPACE</div><h1>タスク管理</h1><div class="sub" id="updated"></div></div>
   <div style="display:flex;gap:12px">
     <button class="btn primary" onclick="openEdit()">＋ タスクを追加</button>
     <button class="btn" id="bannerBtn" style="color:var(--blue)" onclick="banner()">バナーを依頼</button>
@@ -90,6 +94,7 @@ th{color:var(--mute);font-weight:500;font-size:12px}tr.row{cursor:pointer}tr.row
   <div class="stat">今月の完了<span><b id="sMonth">0</b> <small>件</small></span></div>
   <div class="stat">完了累計<span><b id="sDone">0</b> <small>件</small></span></div>
 </div>
+<div class="load" id="load"></div>
 <details><summary>月別の完了件数を見る</summary><div class="monthly" id="monthly"></div></details>
 <div class="hint">表示条件に一致する案件が対象・日付は日本時間。カードはドラッグでステータス変更できます。</div>
 <div id="view"></div>
@@ -108,6 +113,7 @@ th{color:var(--mute);font-weight:500;font-size:12px}tr.row{cursor:pointer}tr.row
       <div><label>日付の種類</label><select id="fDueType"><option>期限</option><option>希望</option></select></div>
       <div><label>日付</label><input type="date" id="fDue"></div>
     </div>
+    <div class="sub" id="fMeta" style="margin-top:10px"></div>
     <div class="acts">
       <button class="btn primary" id="saveBtn" onclick="save()">保存</button>
       <button class="btn" onclick="closeEdit()">キャンセル</button>
@@ -129,15 +135,17 @@ function run(fn) { return google.script.run.withFailureHandler(fail)[fn]; }
 function load() { google.script.run.withFailureHandler(fail).withSuccessHandler(function (d) { D = d; init(); }).getData(); }
 function init() {
   $('updated').textContent = '最終更新：' + (D.lastUpdated || '-');
-  $('note').textContent = (D.owner ? D.owner + 'さんの管理画面' : '管理画面') + ' · 最終取り込み ' + D.now + ' · フォーム回答は「回答を取り込む」で反映';
+  document.title = D.team + ' タスク管理';
+  $('note').textContent = D.team + ' 共有ボード · ログイン中：' + (D.me || '未登録（Membersシートにメールを追加してください）') + ' · 最終取得 ' + D.now + '（1分ごとに自動更新）';
   var cur = $('fAssignee').value;
-  $('fAssignee').innerHTML = '<option value="">担当者：すべて</option><option value="__none">担当者未設定</option>' +
+  $('fAssignee').innerHTML = '<option value="">担当者：すべて</option><option value="__me">自分のタスク</option><option value="__none">担当者未設定</option>' +
     D.assignees.map(function (a) { return '<option>' + esc(a) + '</option>'; }).join('');
   $('fAssignee').value = cur;
   $('fAsg').innerHTML = '<option value="">担当者未設定</option>' + D.assignees.map(function (a) { return '<option>' + esc(a) + '</option>'; }).join('');
   $('fStatus').innerHTML = D.statuses.map(function (s) { return '<option>' + esc(s.key) + '</option>'; }).join('');
   render();
 }
+function pick(v) { var f = $('fAssignee'); f.value = (f.value === v ? '' : v); render(); }
 function setView(v) { view = v; $('vBoard').className = 'btn' + (v === 'board' ? ' on' : ''); $('vList').className = 'btn' + (v === 'list' ? ' on' : ''); render(); }
 
 function today() { return new Date(Date.now() + 9 * 3600e3).toISOString().substring(0, 10); }
@@ -150,7 +158,8 @@ function filtered() {
     if (sc === 'done' && t.status !== '完了') return false;
     if (sc === 'overdue' && !isOverdue(t)) return false;
     if (as === '__none' && t.assignee) return false;
-    if (as && as !== '__none' && t.assignee !== as) return false;
+    if (as === '__me' && t.assignee !== D.me) return false;
+    if (as && as !== '__none' && as !== '__me' && t.assignee !== as) return false;
     return true;
   });
 }
@@ -167,6 +176,13 @@ function render() {
   var m = {};
   done.forEach(function (t) { var k = (t.completedAt || '').substring(0, 7); if (k) m[k] = (m[k] || 0) + 1; });
   $('monthly').innerHTML = Object.keys(m).sort().reverse().map(function (k) { return '<span>' + k.replace('-', '年') + '月：' + m[k] + '件</span>'; }).join('') || '<span>記録なし</span>';
+  var cnt = {}, none = 0;
+  D.tasks.forEach(function (t) { if (t.status === '完了') return; if (t.assignee) cnt[t.assignee] = (cnt[t.assignee] || 0) + 1; else none++; });
+  var cur = $('fAssignee').value, names = D.assignees.slice();
+  Object.keys(cnt).forEach(function (n) { if (names.indexOf(n) < 0) names.push(n); });
+  $('load').innerHTML = '<span class="sub" style="align-self:center">担当者別の対応中：</span>' + names.map(function (n) {
+    return '<span class="chip' + (cur === n ? ' on' : '') + '" onclick="pick(\'' + esc(n).replace(/\\/g, '') + '\')">' + esc(n) + '<b>' + (cnt[n] || 0) + '</b></span>';
+  }).join('') + '<span class="chip' + (cur === '__none' ? ' on' : '') + '" onclick="pick(\'__none\')">未設定<b>' + none + '</b></span>';
   $('view').innerHTML = view === 'board' ? boardHtml(list) : listHtml(list);
   if (view === 'board') bindDnD();
 }
@@ -217,8 +233,9 @@ function openEdit(id) {
   $('fId').value = t ? t.id : '';
   $('fTitle').value = t ? t.title : '';
   $('fDesc').value = t ? t.description : '';
-  $('fReq').value = t ? t.requester : '';
-  $('fAsg').value = t ? t.assignee : (D.assignees[0] || '');
+  $('fReq').value = t ? t.requester : (D.me || '');
+  $('fAsg').value = t ? t.assignee : (D.assignees.indexOf(D.me) >= 0 ? D.me : '');
+  $('fMeta').textContent = t ? ('作成：' + (t.createdBy || '-') + ' / 最終更新：' + (t.updatedBy || '-') + ' ' + (t.updatedAt || '')) : '';
   $('fStatus').value = t ? t.status : '未分類';
   $('fTag').value = t ? t.tag : '';
   $('fDueType').value = t ? t.dueType : '期限';
@@ -247,6 +264,10 @@ function doImport() {
   google.script.run.withFailureHandler(fail).withSuccessHandler(function (r) { D = r.data; init(); toast(r.added + '件を取り込みました'); }).importResponses();
 }
 function banner() { if (D.bannerUrl) window.open(D.bannerUrl, '_blank'); else { openEdit(); $('fTag').value = 'バナー'; $('fTitle').value = 'バナー依頼：'; } }
+setInterval(function () {
+  if ($('modal').classList.contains('show') || document.hidden) return;
+  google.script.run.withSuccessHandler(function (d) { D = d; init(); }).getData();
+}, 60000);
 load();
 </script>
 </body>
